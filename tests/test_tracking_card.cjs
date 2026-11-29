@@ -18,6 +18,10 @@ function loadCard() {
       map._zoom = zoom;
       calls.push(['view', center, zoom, options]);
     },
+    fitBounds: (bounds, options) => {
+      map._zoom = options?.maxZoom ?? 10;
+      calls.push(['fitBounds', bounds, options]);
+    },
     getZoom: () => map._zoom,
     invalidateSize: () => calls.push('size'),
     removeLayer: (layer) => calls.push(['remove', layer]),
@@ -38,7 +42,11 @@ function loadCard() {
       return map;
     },
     control: { attribution: () => layer() },
-    tileLayer: () => layer(),
+    tileLayer: (url, options) => {
+      calls.push(['tiles', url, options]);
+      return layer();
+    },
+    latLngBounds: (points) => ({ points, isValid: () => true }),
     layerGroup: layer,
     polyline: (points, options) => {
       calls.push(['polyline', points, options]);
@@ -119,14 +127,16 @@ function loadCard() {
   card._config = {
     entity: 'sensor.flightradar24_additional_tracked',
     show_route: true,
-    smooth_motion: true,
+    zoom_mode: 'follow',
     zoom: 6,
   };
+  const mapWrap = { style: { display: 'block' } };
+  const header = { style: {} };
   card.shadowRoot = {
     getElementById: (id) => elements.get(id),
     querySelector: (sel) => {
-      if (sel === '.header') return { style: {} };
-      if (sel === '.map-wrap') return { style: {} };
+      if (sel === '.header') return header;
+      if (sel === '.map-wrap') return mapWrap;
       return null;
     },
   };
@@ -137,6 +147,7 @@ function loadCard() {
     calls,
     markers,
     map,
+    mapWrap,
     L,
     registry,
     pendingRaf,
@@ -156,6 +167,30 @@ test('registers tracking card custom element and catalog entry', () => {
   assert.ok(registry.has('flightradar24-tracking-card'));
   assert.ok(registry.has('flightradar24-tracking-card-editor'));
   assert.ok(windowCards.some((entry) => entry.type === 'flightradar24-tracking-card'));
+});
+
+test('tracking card theme_mode dark filters osm tiles and leaves satellite alone', () => {
+  const { card, calls } = loadCard();
+  card._config.map_style = 'osm';
+  card._config.theme_mode = 'dark';
+  card._hass = { themes: { darkMode: false } };
+  card._syncTileLayer();
+  let tiles = calls.filter((call) => Array.isArray(call) && call[0] === 'tiles').at(-1);
+  assert.equal(tiles[2].className, 'map-tiles-dark');
+  assert.equal(card._wantsDarkTiles(), true);
+
+  card._config.map_style = 'satellite';
+  card._syncTileLayer();
+  tiles = calls.filter((call) => Array.isArray(call) && call[0] === 'tiles').at(-1);
+  assert.equal(tiles[2].className, undefined);
+  assert.equal(card._wantsDarkTiles(), false);
+
+  card._config.map_style = 'osm';
+  card._config.theme_mode = 'auto';
+  card._hass = { themes: { darkMode: true } };
+  assert.equal(card._wantsDarkTiles(), true);
+  card._hass = { themes: { darkMode: false } };
+  assert.equal(card._wantsDarkTiles(), false);
 });
 
 test('defaults to the first live flight and ignores scheduled for selection', async () => {
@@ -281,6 +316,44 @@ test('no live flights clears aircraft overlay', async () => {
   assert.equal(card._resolveSelectedFlight([{ id: 's', tracked_type: 'schedule' }]), null);
 });
 
+test('map is hidden without live flights and shown when one appears', async () => {
+  const { card, mapWrap } = loadCard();
+  card._config.show_flights = false;
+  card._hass = {
+    states: {
+      'sensor.flightradar24_additional_tracked': {
+        attributes: {
+          friendly_name: 'Tracked',
+          flights: [{ id: 's', tracked_type: 'schedule', flight_number: 'AB1' }],
+        },
+      },
+    },
+  };
+  card._planeMarker = { keep: true };
+  card._routeLayer = { keep: true };
+
+  await card._update();
+  assert.equal(mapWrap.style.display, 'none');
+  assert.equal(card._planeMarker, null);
+  assert.equal(card._selectedFlightId, null);
+
+  card._hass.states['sensor.flightradar24_additional_tracked'].attributes.flights = [
+    { id: 's', tracked_type: 'schedule', flight_number: 'AB1' },
+    {
+      id: 'live1',
+      tracked_type: 'live',
+      latitude: 50,
+      longitude: 8,
+      heading: 90,
+      ground_speed: 400,
+    },
+  ];
+  await card._update();
+  assert.equal(mapWrap.style.display, 'block');
+  assert.equal(card._selectedFlightId, 'live1');
+  assert.ok(card._planeMarker);
+});
+
 test('extrapolatePosition moves east at heading 90', () => {
   const { card } = loadCard();
   const start = { lat: 0, lon: 0 };
@@ -375,9 +448,8 @@ test('behind fix does not pull the map backwards', async () => {
   assert.equal(card._motion.lon, lonBefore);
 });
 
-test('smooth_motion false does not schedule continuous frames', async () => {
+test('live follow always schedules continuous motion frames', async () => {
   const { card } = loadCard();
-  card._config.smooth_motion = false;
   await card._syncFollowedFlight({
     id: 'live1',
     tracked_type: 'live',
@@ -386,8 +458,7 @@ test('smooth_motion false does not schedule continuous frames', async () => {
     heading: 45,
     ground_speed: 300,
   });
-  // A one-shot rAF may still redraw the route after layout; motion loop must not run.
-  assert.equal(card._motionRaf, null);
+  assert.ok(card._motionRaf != null);
   assert.equal(card._motion?.phase, 'coast');
 });
 
@@ -407,6 +478,48 @@ test('motion view preserves user zoom instead of resetting to config', async () 
   const views = calls.filter((call) => Array.isArray(call) && call[0] === 'view');
   const last = views[views.length - 1];
   assert.equal(last[2], 10);
+});
+
+test('fit_route zooms to origin and destination and does not re-centre every coast tick', async () => {
+  const { card, calls, flushRaf } = loadCard();
+  card._config.zoom_mode = 'fit_route';
+  card._nowMs = () => 1000;
+  const flight = {
+    id: 'ocean1',
+    tracked_type: 'live',
+    latitude: 50,
+    longitude: -30,
+    heading: 270,
+    ground_speed: 450,
+    airport_origin_latitude: 51.47,
+    airport_origin_longitude: -0.46,
+    airport_destination_latitude: 40.64,
+    airport_destination_longitude: -73.78,
+  };
+  await card._syncFollowedFlight(flight);
+  const fits = calls.filter((call) => Array.isArray(call) && call[0] === 'fitBounds');
+  assert.equal(fits.length, 1);
+  assert.equal(fits[0][2].maxZoom, 12);
+  assert.ok(card._lastFitKey);
+
+  const before = fits.length;
+  flushRaf(2000);
+  const fitsAfter = calls.filter((call) => Array.isArray(call) && call[0] === 'fitBounds');
+  assert.equal(fitsAfter.length, before);
+
+  // Without airports, fall back to configured zoom centred on the aircraft.
+  card._lastFitKey = null;
+  card._lastFollowKey = null;
+  await card._syncFollowedFlight({
+    id: 'local1',
+    tracked_type: 'live',
+    latitude: 10,
+    longitude: 20,
+    heading: 90,
+    ground_speed: 200,
+  });
+  const views = calls.filter((call) => Array.isArray(call) && call[0] === 'view');
+  assert.ok(views.some((call) => call[1][0] === 10 && call[1][1] === 20 && call[2] === 6));
 });
 
 test('null airport coordinates are ignored (not Null Island)', () => {
@@ -614,6 +727,123 @@ test('progress bar labels match FR24 style distance and clock durations', () => 
   });
   assert.equal(arrived.percent, 100);
   assert.match(arrived.rightLabel, /Arrived$/);
+});
+
+test('scheduled flights use airplane-clock icon', () => {
+  const { card } = loadCard();
+  assert.equal(
+    card._flightIcon({ id: 's1', tracked_type: 'schedule', flight_number: 'AB123' }),
+    'mdi:airplane-clock'
+  );
+  assert.equal(
+    card._flightIcon({
+      id: 'l1',
+      tracked_type: 'live',
+      latitude: 1,
+      longitude: 2,
+      vertical_speed: 0,
+    }),
+    'mdi:airplane'
+  );
+});
+
+test('scheduled FR24 links use data/flights pages; live keep session URLs', () => {
+  const { card } = loadCard();
+  assert.equal(
+    card._flightFr24Url({
+      id: 'QF2051',
+      tracked_type: 'schedule',
+      callsign: 'QLK51D',
+      flight_number: 'QF2051',
+    }),
+    'https://www.flightradar24.com/data/flights/qf2051'
+  );
+  assert.equal(
+    card._flightFr24Url({
+      id: '42a4df0b',
+      tracked_type: 'live',
+      callsign: 'SIA321',
+      flight_number: 'SQ321',
+      latitude: 1,
+      longitude: 2,
+    }),
+    'https://fr24.com/SIA321/42a4df0b'
+  );
+  assert.equal(
+    card._flightFr24Url({
+      id: '9V-SMF',
+      tracked_type: 'aircraft',
+      aircraft_registration: '9V-SMF',
+    }),
+    'https://www.flightradar24.com/data/aircraft/9V-SMF'
+  );
+});
+
+test('tracked list sorts live before aircraft and scheduled', () => {
+  const { card } = loadCard();
+  const sorted = card._sortTrackedFlights([
+    { id: 's1', tracked_type: 'schedule', flight_number: 'ZZ9' },
+    { id: 'a1', tracked_type: 'aircraft', aircraft_registration: 'N1AB' },
+    { id: 'l1', tracked_type: 'live', flight_number: 'AA1', latitude: 1, longitude: 2 },
+    { id: 's0', tracked_type: 'schedule', flight_number: 'AA2' },
+  ]);
+  assert.equal(sorted.map((flight) => flight.id).join(','), 'l1,a1,s0,s1');
+});
+
+test('detail_level compact prefers IATA and always includes registration', () => {
+  const { card } = loadCard();
+  const flight = {
+    id: 'l1',
+    tracked_type: 'live',
+    latitude: 1,
+    longitude: 2,
+    flight_number: 'SQ321',
+    aircraft_model: 'A359',
+    aircraft_registration: '9V-SMK',
+    airport_origin_city: 'Singapore',
+    airport_origin_code_iata: 'SIN',
+    airport_destination_city: 'London',
+    airport_destination_code_iata: 'LHR',
+  };
+  card._config.detail_level = 'full';
+  let snap = card._flightRowSnapshot(flight);
+  assert.equal(snap.aircraft, 'A359 (9V-SMK)');
+  assert.equal(snap.originCity, 'Singapore');
+  assert.equal(snap.destCity, 'London');
+
+  card._config.detail_level = 'compact';
+  snap = card._flightRowSnapshot(flight);
+  assert.equal(snap.aircraft, 'A359 (9V-SMK)');
+  assert.equal(snap.originCity, 'SIN');
+  assert.equal(snap.destCity, 'LHR');
+});
+
+test('show_map false keeps map hidden even with a live flight', async () => {
+  const { card, mapWrap } = loadCard();
+  card._config.show_map = false;
+  card._config.show_flights = false;
+  card._hass = {
+    states: {
+      'sensor.flightradar24_additional_tracked': {
+        attributes: {
+          friendly_name: 'Tracked',
+          flights: [
+            {
+              id: 'live1',
+              tracked_type: 'live',
+              latitude: 10,
+              longitude: 20,
+              heading: 90,
+              ground_speed: 400,
+            },
+          ],
+        },
+      },
+    },
+  };
+  await card._update();
+  assert.equal(mapWrap.style.display, 'none');
+  assert.equal(card._planeMarker, null);
 });
 
 test('stale async sync cannot overwrite a newer user selection', async () => {

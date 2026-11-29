@@ -164,6 +164,9 @@ You can configure:
 | FR24 credentials | Optional premium login |
 | Auto cleanup | Remove landed tracked flights |
 | Naming style | Customize map tracker names |
+| Temperature unit | Airport temperature / dewpoint sensors (`°C` or `°F`) |
+| Distance unit | Airport visibility sensor (`km`, `mi`, `nmi`, or `m`) |
+| Speed unit | Airport wind speed sensor (`km/h`, `kts`, or `mph`) |
 
 ---
 
@@ -206,10 +209,21 @@ You can configure:
 | `Airport departures delay average` | Average departures delay for the selected airport today |
 | `Airport departures delay index` | Disruption departures index for the selected airport today |
 | `Airport departures canceled` | Amount of canceled departures for the selected airport today |
+| `Airport wind direction` | Wind direction in degrees (`-1` when FR24 reports Variable) |
+| `Airport wind direction text` | Wind direction as text (e.g. `Variable`, `North`) |
+| `Airport wind speed` | Wind speed (unit from configuration) |
+| `Airport temperature` | Air temperature (unit from configuration) |
+| `Airport humidity` | Relative humidity (%) |
+| `Airport pressure` | Atmospheric pressure (hPa); `pressure_inHg` attribute when available |
+| `Airport dewpoint` | Dewpoint (unit from configuration) |
+| `Airport sky condition` | Sky condition text (e.g. `Overcast`) |
+| `Airport visibility` | Visibility (unit from configuration) |
 
 Sensors (Current in area, Entered area, Exited area, Additional tracked) shows how many flights in the given area, additional tracked, just have entered or exited it. All these sensors have attribute `flights` with list of [flight object](#flight) contained a full information by every relevant flight for the sensor
 
 Sensors Airport arrivals and Airport departures have attribute `flights` with list of the next 50 [airport flights](#airport-flight)
+
+Airport weather sensors come from the same FR24 airport details response (no extra API calls). They include `metar` and `observation_time` attributes when FR24 publishes them. Units for temperature, visibility, and wind speed are set under **Configure** on the integration.
 
 ### Switches
 | Other tracking | Description |
@@ -381,7 +395,9 @@ title: Flights Nearby
 map_style: osm
 show_header: true
 show_flights: true
+show_map: true
 show_tracks: true
+detail_level: full
 ```
 
 #### Configuration options
@@ -391,9 +407,12 @@ show_tracks: true
 | `entity` | string | — | **Required.** Use the **Current in area** sensor only (typically `sensor.flightradar24_current_in_area`) |
 | `title` | string | — | Optional card title |
 | `map_style` | string | `osm` | Basemap style: `osm` (OpenStreetMap), `satellite` (Esri World Imagery), `topo` (OpenTopoMap). No API key required |
+| `theme_mode` | string | `auto` | Map theme for `osm` / `topo`: `auto` (follow Home Assistant dark mode), `light`, or `dark`. Satellite is unchanged |
 | `show_header` | boolean | `true` | Show the title/count header above the map. Set to `false` together with `show_flights: false` for a map-only card |
 | `show_flights` | boolean | `true` | Show the flights list under the map |
+| `show_map` | boolean | `true` | Show the map. Set to `false` for a list-only card |
 | `show_tracks` | boolean | `true` | Draw flight tracks on the map from each flight's `coordinates` history |
+| `detail_level` | string | `full` | List/popup detail: `full` shows city names; `compact` uses IATA codes. Aircraft registration is always shown when known |
 | `show_area` | boolean | `true` | Show the monitored area outline and tint. Hiding it preserves map bounds, zoom and the area centre marker |
 | `show_area_center` | boolean | `true` | Mark the centre of the observed area — the latitude/longitude this device is configured with (not `zone.home`) |
 | `interactive_map` | boolean | `false` | Enable mouse/touch dragging and two-finger pinch zoom. Show fixed Close details and Reset view controls; preserve manual navigation when details close or flights update |
@@ -461,8 +480,10 @@ title: Tracked Flights
 map_style: osm
 show_header: true
 show_flights: true
+show_map: true
 show_route: true
-smooth_motion: true
+zoom_mode: follow
+detail_level: full
 zoom: 6
 ```
 
@@ -473,16 +494,19 @@ zoom: 6
 | `entity` | string | — | **Required.** Use the **Additional tracked** sensor (`sensor.flightradar24_additional_tracked`) |
 | `title` | string | — | Optional card title |
 | `map_style` | string | `osm` | Basemap style: `osm`, `satellite`, or `topo` |
+| `theme_mode` | string | `auto` | Map theme for `osm` / `topo`: `auto` (follow Home Assistant dark mode), `light`, or `dark`. Satellite is unchanged |
 | `show_header` | boolean | `true` | Show the title/count header above the map |
 | `show_flights` | boolean | `true` | Show the tracked flights list under the map |
+| `show_map` | boolean | `true` | Show the map. When `true`, the map still hides automatically if there is no live flight |
 | `show_route` | boolean | `true` | Draw the followed flight route using origin/destination airports when available plus the flight `coordinates` track (not a straight airport-to-airport line) |
-| `smooth_motion` | boolean | `true` | Continuously move the map between sensor updates: coast below reported ground speed, then ease/accelerate to each new fix |
-| `zoom` | number | `6` | Map zoom level (1–19). The selected live aircraft stays centred when coordinates update |
+| `zoom_mode` | string | `follow` | `follow` keeps a fixed zoom with the aircraft centred; `fit_route` fits origin and destination (and the aircraft) when airport coordinates are available — better for long / ocean crossings |
+| `detail_level` | string | `full` | List detail: `full` shows city names; `compact` uses IATA codes. Aircraft registration is always shown when known |
+| `zoom` | number | `6` | Map zoom level (1–19). Used continuously in `follow` mode; in `fit_route` used as fallback when origin/destination coordinates are missing |
 | `icon_size` | number | `32` | Aircraft marker size in pixels (12–64) |
 | `altitude_unit` | string | `both` | Altitude display: `both`, `m`, or `ft` |
 | `speed_unit` | string | `both` | Ground speed display: `both`, `km/h`, `mph`, or `kts` |
 
-On load the card selects the first **live** flight in the list. If none are live, the map stays empty (no aircraft icon). Only live rows can be selected; scheduled flights remain listed with a Scheduled badge.
+On load the card selects the first **live** flight in the list (live rows are sorted above scheduled). If none are live, the map is hidden; it appears again when a flight becomes live. Only live rows can be selected; scheduled flights remain listed with a Scheduled badge. Flight links open the matching Flightradar24 page (`/data/flights/…` for scheduled, live session URL when airborne).
 
 ### <a id="lovelace">Lovelace Card</a>
 You can add flight table to your [Home Assistant dashboard](https://www.home-assistant.io/dashboards/)
@@ -567,6 +591,8 @@ All available fields for flight you can check [here](#flight)
 | airport_origin_timezone_offset      | Origin airport timezone offset (in seconds)                                                                                                                                                                 |
 | airport_origin_timezone_abbr        | Origin airport timezone abbreviation                                                                                                                                                                        |
 | airport_origin_terminal             | Origin airport terminal                                                                                                                                                                                     |
+| airport_origin_gate                 | Origin airport gate                                                                                                                                                                                         |
+| airport_origin_baggage              | Origin airport baggage claim / belt                                                                                                                                                                         |
 | airport_origin_latitude             | Origin airport latitude                                                                                                                                                                                     |
 | airport_origin_longitude            | Origin airport longitude                                                                                                                                                                                    |
 | airport_destination_name            | Destination airport name                                                                                                                                                                                    |
@@ -578,6 +604,8 @@ All available fields for flight you can check [here](#flight)
 | airport_destination_timezone_offset | Destination airport timezone offset (in seconds)                                                                                                                                                            |
 | airport_destination_timezone_abbr   | Destination airport timezone abbreviation                                                                                                                                                                   |
 | airport_destination_terminal        | Destination airport terminal                                                                                                                                                                                |
+| airport_destination_gate            | Destination airport gate                                                                                                                                                                                    |
+| airport_destination_baggage         | Destination airport baggage claim / belt                                                                                                                                                                    |
 | airport_destination_latitude        | Destination airport latitude                                                                                                                                                                                |
 | airport_destination_longitude       | Destination airport longitude                                                                                                                                                                               |
 | time_scheduled_departure            | Scheduled departure time                                                                                                                                                                                    |
@@ -669,9 +697,9 @@ cards:
       {% set flights =
       state_attr('sensor.flightradar24_airport_arrivals','flights') |
       default([], true) %}
-        | TIME | FROM | FLIGHT | REMARK |
-        | ---- | ---- | ------ | ------ | {% for f in flights %}
-        | {{ f.time_scheduled_arrival | timestamp_custom('%H:%M') if f.time_scheduled_arrival else '--:--' }} | {{ f.airport_city |  default('---', true) }} | {{ f.flight_number |  default('---', true) }} | {{ f.status_text |  default('---', true) }} | {% endfor %}
+        | TIME | FROM | FLIGHT | GATE | BAG | REMARK |
+        | ---- | ---- | ------ | ---- | --- | ------ | {% for f in flights %}
+        | {{ f.time_scheduled_arrival | timestamp_custom('%H:%M') if f.time_scheduled_arrival else '--:--' }} | {{ f.airport_city |  default('---', true) }} | {{ f.flight_number |  default('---', true) }} | {{ f.gate | default('---', true) }} | {{ f.baggage | default('---', true) }} | {{ f.status_text |  default('---', true) }} | {% endfor %}
   - type: entities
     entities:
       - entity: sensor.flightradar24_airport_departures_canceled
@@ -685,9 +713,9 @@ cards:
     content: >
       {% set flights = state_attr('sensor.flightradar24_airport_departures',
       'flights') |  default([], true) %}
-        | TIME | TO | FLIGHT | REMARK |
-        | ---- | ---- | ------ | ------ | {% for f in flights %}
-        | {{ f.time_scheduled_departure | timestamp_custom('%H:%M') if f.time_scheduled_departure else '--:--' }} | {{ f.airport_city |  default('---', true) }} | {{ f.flight_number |  default('---', true) }} | {{ f.status_text |  default('---', true) }} |{% endfor %}
+        | TIME | TO | FLIGHT | GATE | REMARK |
+        | ---- | ---- | ------ | ---- | ------ | {% for f in flights %}
+        | {{ f.time_scheduled_departure | timestamp_custom('%H:%M') if f.time_scheduled_departure else '--:--' }} | {{ f.airport_city |  default('---', true) }} | {{ f.flight_number |  default('---', true) }} | {{ f.gate | default('---', true) }} | {{ f.status_text |  default('---', true) }} |{% endfor %}
 ```
 
 All available fields for flight you can check [here](#airport-flight)
@@ -709,12 +737,18 @@ Sensor `sensor.flightradar24_airport_arrivals` and `sensor.flightradar24_airport
 | airline_short | Airline short name |
 | airline_iata | Airline IATA code |
 | airline_icao | Airline ICAO code |
-| airport_name | Airport name |
-| airport_code_iata | Airport IATA code |
-| airport_code_icao | Airport ICAO code |
-| airport_country_name | Airport country name |
-| airport_country_code | Airport country code |
-| airport_city | Airport city |
+| airport_name | Other airport name (origin for arrivals, destination for departures) |
+| airport_code_iata | Other airport IATA code |
+| airport_code_icao | Other airport ICAO code |
+| airport_country_name | Other airport country name |
+| airport_country_code | Other airport country code |
+| airport_city | Other airport city |
+| airport_terminal | Other airport terminal |
+| airport_gate | Other airport gate |
+| airport_baggage | Other airport baggage claim / belt |
+| terminal | Terminal at the tracked airport |
+| gate | Gate at the tracked airport |
+| baggage | Baggage claim / belt at the tracked airport |
 | time_scheduled_departure | Scheduled departure time |
 | time_scheduled_arrival | Scheduled arrival time |
 | time_real_departure | Real departure time |

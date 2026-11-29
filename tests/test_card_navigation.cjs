@@ -179,14 +179,69 @@ test('stub and configuration defaults retain both basemap and interaction option
   const f = fixture();
   const stub = f.card.constructor.getStubConfig({}, [], []);
   assert.equal(stub.map_style, 'osm');
+  assert.equal(stub.theme_mode, 'auto');
+  assert.equal(stub.show_map, true);
+  assert.equal(stub.detail_level, 'full');
   assert.equal(stub.interactive_map, false);
   assert.equal(stub.clear_selection_on_popup_close, true);
   f.card._renderShell = () => {};
   f.card._update = () => {};
   f.card.setConfig({ entity: 'sensor.test' });
   assert.equal(f.card._config.map_style, 'osm');
+  assert.equal(f.card._config.theme_mode, 'auto');
+  assert.equal(f.card._config.show_map, true);
+  assert.equal(f.card._config.detail_level, 'full');
   assert.equal(f.card._config.interactive_map, false);
   assert.equal(f.card._config.clear_selection_on_popup_close, true);
+});
+
+test('detail_level compact prefers IATA and always includes registration', () => {
+  const f = fixture();
+  f.card._renderShell = () => {};
+  f.card._update = () => {};
+  const flight = {
+    id: 'f1',
+    flight_number: 'SQ321',
+    aircraft_model: 'A359',
+    aircraft_registration: '9V-SMK',
+    airport_origin_city: 'Singapore',
+    airport_origin_code_iata: 'SIN',
+    airport_destination_city: 'London',
+    airport_destination_code_iata: 'LHR',
+  };
+  f.card.setConfig({ entity: 'sensor.test', detail_level: 'full' });
+  let snap = f.card._flightRowSnapshot(flight);
+  assert.equal(snap.aircraft, 'A359 (9V-SMK)');
+  assert.equal(snap.originCity, 'Singapore');
+  assert.equal(snap.destCity, 'London');
+
+  f.card.setConfig({ entity: 'sensor.test', detail_level: 'compact' });
+  snap = f.card._flightRowSnapshot(flight);
+  assert.equal(snap.aircraft, 'A359 (9V-SMK)');
+  assert.equal(snap.originCity, 'SIN');
+  assert.equal(snap.destCity, 'LHR');
+});
+
+test('theme_mode dark applies tile filter class for osm but not satellite', () => {
+  const f = fixture(true);
+  f.card._renderShell = () => {};
+  f.card._update = () => {};
+  f.card._hass = { themes: { darkMode: false } };
+  f.card.setConfig({ entity: 'sensor.test', map_style: 'osm', theme_mode: 'dark' });
+  let tiles = f.calls.filter((call) => call[0] === 'tiles').at(-1);
+  assert.equal(tiles[2].className, 'map-tiles-dark');
+  assert.equal(f.card._wantsDarkTiles(), true);
+
+  f.card.setConfig({ entity: 'sensor.test', map_style: 'satellite', theme_mode: 'dark' });
+  tiles = f.calls.filter((call) => call[0] === 'tiles').at(-1);
+  assert.equal(tiles[2].className, undefined);
+  assert.equal(f.card._wantsDarkTiles(), false);
+
+  f.card.setConfig({ entity: 'sensor.test', map_style: 'osm', theme_mode: 'auto' });
+  f.card._hass = { themes: { darkMode: true } };
+  f.card.hass = f.card._hass;
+  tiles = f.calls.filter((call) => call[0] === 'tiles').at(-1);
+  assert.equal(tiles[2].className, 'map-tiles-dark');
 });
 
 test('popup close clears selection by default and keeps it when disabled', async () => {
@@ -517,8 +572,10 @@ test('list and map icons use helicopter art when aircraft_category is Helicopter
   assert.ok(planeIcon.html.includes('M21 16v-2l-8-5'));
   assert.ok(heliIcon.html.includes('M3,3H17V5H3V3'));
   assert.ok(planeIcon.html.includes('rotate(45deg)'));
-  assert.ok(heliIcon.html.includes('rotate(-45deg)'));
-  assert.equal(f.card._markerIconKey(heli), '1:45');
+  // Helicopters stay upright — side-view art must not follow heading.
+  assert.ok(heliIcon.html.includes('rotate(0deg)'));
+  assert.equal(f.card._markerIconKey(heli), '1');
+  assert.equal(f.card._markerIconKey({ ...heli, heading: 180 }), '1');
   f.card._popupHtml = f.card.constructor.prototype._popupHtml;
   const parsed = { north: 10.1, south: 9.9, west: 19.9, east: 20.1, lat: 10, lon: 20 };
   await f.card._syncMap(parsed, [{
@@ -530,7 +587,7 @@ test('list and map icons use helicopter art when aircraft_category is Helicopter
   await f.card._syncMap(parsed, [{
     id: 'h1', latitude: 10, longitude: 20, heading: 10, aircraft_category: 'Helicopter',
   }]);
-  assert.equal(marker._frIconKey, '1:10');
+  assert.equal(marker._frIconKey, '1');
   assert.equal(f.card._markerById.get('h1'), marker);
 });
 
