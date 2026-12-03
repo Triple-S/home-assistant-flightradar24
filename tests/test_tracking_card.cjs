@@ -76,12 +76,31 @@ function loadCard() {
     },
   };
   const registry = new Map();
+  const classList = () => ({
+    _values: new Set(),
+    toggle(name, force) {
+      if (force) this._values.add(name);
+      else this._values.delete(name);
+    },
+    contains(name) {
+      return this._values.has(name);
+    },
+  });
   const elements = new Map([
-    ['map', {}],
+    ['map', { classList: classList() }],
     ['title', { textContent: '' }],
     ['count', { textContent: '' }],
     ['warning', { style: { display: 'none' }, textContent: '' }],
-    ['flights', { style: { display: 'none' }, replaceChildren() {}, querySelector: () => null }],
+    [
+      'flights',
+      {
+        style: { display: 'none' },
+        classList: classList(),
+        replaceChildren() {},
+        querySelector: () => null,
+        appendChild() {},
+      },
+    ],
   ]);
   const context = vm.createContext({
     HTMLElement: class {},
@@ -148,6 +167,7 @@ function loadCard() {
     markers,
     map,
     mapWrap,
+    elements,
     L,
     registry,
     pendingRaf,
@@ -170,7 +190,7 @@ test('registers tracking card custom element and catalog entry', () => {
 });
 
 test('tracking card theme_mode dark filters osm tiles and leaves satellite alone', () => {
-  const { card, calls } = loadCard();
+  const { card, calls, elements } = loadCard();
   card._config.map_style = 'osm';
   card._config.theme_mode = 'dark';
   card._hass = { themes: { darkMode: false } };
@@ -178,12 +198,14 @@ test('tracking card theme_mode dark filters osm tiles and leaves satellite alone
   let tiles = calls.filter((call) => Array.isArray(call) && call[0] === 'tiles').at(-1);
   assert.equal(tiles[2].className, 'map-tiles-dark');
   assert.equal(card._wantsDarkTiles(), true);
+  assert.equal(elements.get('map').classList.contains('map-dark'), true);
 
   card._config.map_style = 'satellite';
   card._syncTileLayer();
   tiles = calls.filter((call) => Array.isArray(call) && call[0] === 'tiles').at(-1);
   assert.equal(tiles[2].className, undefined);
   assert.equal(card._wantsDarkTiles(), false);
+  assert.equal(elements.get('map').classList.contains('map-dark'), true);
 
   card._config.map_style = 'osm';
   card._config.theme_mode = 'auto';
@@ -191,6 +213,38 @@ test('tracking card theme_mode dark filters osm tiles and leaves satellite alone
   assert.equal(card._wantsDarkTiles(), true);
   card._hass = { themes: { darkMode: false } };
   assert.equal(card._wantsDarkTiles(), false);
+  card._applyMapThemeChrome();
+  assert.equal(elements.get('map').classList.contains('map-dark'), false);
+});
+
+test('tracking card dark theme styles cover attribution chrome', () => {
+  const { card } = loadCard();
+  const css = card._styles();
+  assert.match(css, /#map\.map-dark \.leaflet-control-attribution/);
+  assert.match(css, /#map\.map-dark \.leaflet-bar a/);
+});
+
+test('tracking card scroll_flights false expands the flights list', () => {
+  const { card, elements } = loadCard();
+  const flightsEl = elements.get('flights');
+  assert.equal(card.constructor.getStubConfig({}, [], []).scroll_flights, true);
+  card._config.scroll_flights = true;
+  card._syncFlightsListScroll(flightsEl);
+  assert.equal(flightsEl.classList.contains('no-scroll'), false);
+  assert.match(card._styles(), /\.flights\.no-scroll/);
+
+  card._config.scroll_flights = false;
+  card._syncFlightsListScroll(flightsEl);
+  assert.equal(flightsEl.classList.contains('no-scroll'), true);
+});
+
+test('tracking card sections grid options use auto rows so recommended size fits content', () => {
+  const { card } = loadCard();
+  const options = card.getGridOptions();
+  assert.equal(options.columns, 12);
+  assert.equal(options.min_columns, 6);
+  assert.equal(options.rows, 'auto');
+  assert.ok(card.getCardSize() >= 1);
 });
 
 test('defaults to the first live flight and ignores scheduled for selection', async () => {

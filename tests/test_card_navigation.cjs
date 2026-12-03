@@ -8,7 +8,29 @@ const path = require('node:path');
 function fixture(interactive = false) {
   const calls = [];
   const observers = [];
-  const elements = new Map(['map', 'map-actions', 'close-details'].map(id => [id, { hidden: true }]));
+  const classList = () => ({
+    _values: new Set(),
+    toggle(name, force) {
+      if (force) this._values.add(name);
+      else this._values.delete(name);
+    },
+    contains(name) {
+      return this._values.has(name);
+    },
+  });
+  const elements = new Map(
+    ['map', 'map-actions', 'close-details'].map((id) => [
+      id,
+      { hidden: true, classList: classList() },
+    ])
+  );
+  elements.set('flights', {
+    style: { display: 'none' },
+    classList: classList(),
+    replaceChildren() {},
+    querySelector: () => null,
+    appendChild() {},
+  });
   const bounds = { getCenter: () => [10, 20], pad() { return this; } };
   const map = {
     options: {},
@@ -181,6 +203,7 @@ test('stub and configuration defaults retain both basemap and interaction option
   assert.equal(stub.map_style, 'osm');
   assert.equal(stub.theme_mode, 'auto');
   assert.equal(stub.show_map, true);
+  assert.equal(stub.scroll_flights, true);
   assert.equal(stub.detail_level, 'full');
   assert.equal(stub.interactive_map, false);
   assert.equal(stub.clear_selection_on_popup_close, true);
@@ -190,9 +213,32 @@ test('stub and configuration defaults retain both basemap and interaction option
   assert.equal(f.card._config.map_style, 'osm');
   assert.equal(f.card._config.theme_mode, 'auto');
   assert.equal(f.card._config.show_map, true);
+  assert.equal(f.card._config.scroll_flights, true);
   assert.equal(f.card._config.detail_level, 'full');
   assert.equal(f.card._config.interactive_map, false);
   assert.equal(f.card._config.clear_selection_on_popup_close, true);
+});
+
+test('scroll_flights false expands the flights list without an inner scrollbar', () => {
+  const f = fixture();
+  const flightsEl = f.elements.get('flights');
+  f.card._config.scroll_flights = true;
+  f.card._syncFlightsListScroll(flightsEl);
+  assert.equal(flightsEl.classList.contains('no-scroll'), false);
+  assert.match(f.card._styles(), /\.flights\.no-scroll/);
+
+  f.card._config.scroll_flights = false;
+  f.card._syncFlightsListScroll(flightsEl);
+  assert.equal(flightsEl.classList.contains('no-scroll'), true);
+});
+
+test('sections grid options use auto rows so recommended size fits content', () => {
+  const f = fixture();
+  const options = f.card.getGridOptions();
+  assert.equal(options.columns, 12);
+  assert.equal(options.min_columns, 6);
+  assert.equal(options.rows, 'auto');
+  assert.ok(f.card.getCardSize() >= 1);
 });
 
 test('detail_level compact prefers IATA and always includes registration', () => {
@@ -231,17 +277,33 @@ test('theme_mode dark applies tile filter class for osm but not satellite', () =
   let tiles = f.calls.filter((call) => call[0] === 'tiles').at(-1);
   assert.equal(tiles[2].className, 'map-tiles-dark');
   assert.equal(f.card._wantsDarkTiles(), true);
+  assert.equal(f.elements.get('map').classList.contains('map-dark'), true);
 
   f.card.setConfig({ entity: 'sensor.test', map_style: 'satellite', theme_mode: 'dark' });
   tiles = f.calls.filter((call) => call[0] === 'tiles').at(-1);
   assert.equal(tiles[2].className, undefined);
   assert.equal(f.card._wantsDarkTiles(), false);
+  // Satellite skips the tile filter but keeps dark popup/attribution chrome.
+  assert.equal(f.elements.get('map').classList.contains('map-dark'), true);
 
   f.card.setConfig({ entity: 'sensor.test', map_style: 'osm', theme_mode: 'auto' });
   f.card._hass = { themes: { darkMode: true } };
   f.card.hass = f.card._hass;
   tiles = f.calls.filter((call) => call[0] === 'tiles').at(-1);
   assert.equal(tiles[2].className, 'map-tiles-dark');
+  assert.equal(f.elements.get('map').classList.contains('map-dark'), true);
+
+  f.card._hass = { themes: { darkMode: false } };
+  f.card.hass = f.card._hass;
+  assert.equal(f.elements.get('map').classList.contains('map-dark'), false);
+});
+
+test('dark theme styles cover popup and attribution chrome', () => {
+  const f = fixture(true);
+  const css = f.card._styles();
+  assert.match(css, /#map\.map-dark \.leaflet-control-attribution/);
+  assert.match(css, /#map\.map-dark \.leaflet-popup-content-wrapper/);
+  assert.match(css, /#map\.map-dark \.leaflet-bar a/);
 });
 
 test('popup close clears selection by default and keeps it when disabled', async () => {
